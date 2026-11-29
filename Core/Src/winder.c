@@ -209,7 +209,7 @@ void readEncoder() {
 
 
 
-void buttonTest(void) {
+	void buttonTest() {
 
 		uint8_t  L_pressed = 0;
 		uint8_t  R_pressed = 0;
@@ -241,7 +241,6 @@ void buttonTest(void) {
 				if(B_pressed) lcd_write_string("B");
 				if(C_pressed) lcd_write_string("C");
 				lcd_write_string("     ");
-				printf("buttons L%d R%d T%d B%d C%d\r\n", L_pressed, R_pressed, T_pressed, B_pressed, C_pressed);
 				changed = 0;
 			}
 

@@ -49,7 +49,6 @@ typedef struct {
 void initializeButtonState(ButtonState *bs);
 void updateButtonState(ButtonState *bs);
 int newPress(Button *b);
-void buttonTest(void);
 
 void setLight(int color);
 
