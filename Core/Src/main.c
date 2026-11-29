@@ -300,6 +300,9 @@ int main(void)
         if(newPress(&bs.center)) break;
     }
 
+    buttonTest();      // bring-up: check every button before the menu (L+R exits)
+    initializeButtonState(&bs);
+
 
   /* USER CODE END 2 */
 
