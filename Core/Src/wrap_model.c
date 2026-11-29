@@ -243,8 +243,8 @@ static int chooseLayer(const WrapModel *m, const WrapConfig *c, LayerPlan *p) {
     return 0;
 }
 
-int modelPlanLayer(const WrapModel *m, const WrapConfig *c, LayerPlan *p) {
-    if (!chooseLayer(m, c, p)) return PLAN_COMPLETE;
+// Speeds, fiber expectations and checks for cells p->firstCell .. p->endCell-1.
+static int planSpeeds(const WrapModel *m, const WrapConfig *c, LayerPlan *p) {
     const int first = p->firstCell, end = p->endCell;
 
     // Fiber sits, on average, half a layer above the current surface.
@@ -286,9 +286,11 @@ int modelPlanLayer(const WrapModel *m, const WrapConfig *c, LayerPlan *p) {
 
     float circRight = PI_F * (m->est[first]   + midLayer);
     float circLeft  = PI_F * (m->est[end - 1] + midLayer);
-    // The measurement pass only knows the mandrel guess: just catch "no fiber at all".
-    float minFraction = (p->kind == LAYER_MEASURE) ? 0.125f : FIBER_MIN_FRACTION;
-    p->fiberShift = (p->kind == LAYER_MEASURE) ? 3 : 1;
+    // While the diameter is only a guess (measurement pass, first barrel layer)
+    // just catch "no fiber at all".
+    int lenient = (p->kind == LAYER_MEASURE) || p->lenient;
+    float minFraction = lenient ? 0.125f : FIBER_MIN_FRACTION;
+    p->fiberShift = lenient ? 3 : 1;
     p->minDePerRev[END_RIGHT] = (int32_t)(minFraction * circRight * COUNT_PER_INCH);
     p->minDePerRev[END_LEFT]  = (int32_t)(minFraction * circLeft  * COUNT_PER_INCH);
 
@@ -296,8 +298,23 @@ int modelPlanLayer(const WrapModel *m, const WrapConfig *c, LayerPlan *p) {
     p->circuits  = (p->kind == LAYER_MEASURE) ? 1 : c->circuits;
     // The measurement pass keeps every reading: its expectation is only the
     // mandrel guess, which may be far off.  Later layers keep readings within 12.5%.
-    p->gateShift = (p->kind == LAYER_MEASURE) ? 0 : 3;
+    p->gateShift = lenient ? 0 : 3;
     return end - first;
+}
+
+int modelPlanLayer(const WrapModel *m, const WrapConfig *c, LayerPlan *p) {
+    p->lenient = 0;
+    if (!chooseLayer(m, c, p)) return PLAN_COMPLETE;
+    return planSpeeds(m, c, p);
+}
+
+int modelPlanBarrelLayer(const WrapModel *m, const WrapConfig *c, LayerPlan *p, int firstLayer) {
+    p->kind       = LAYER_FULL;
+    p->firstCell  = 0;
+    p->endCell    = m->nCells;
+    p->layersLeft = 0;
+    p->lenient    = firstLayer;
+    return planSpeeds(m, c, p);
 }
 
 
@@ -523,7 +540,7 @@ void modelUpdate(WrapModel *m, const WrapConfig *c, const LayerPlan *p, ModelSta
         float var    = m->var[i] + (isEnd ? qEnd : qBody);
         // The measurement pass is there to replace the configured guess, so the
         // guess must not be able to reject it: make it (almost) uninformative.
-        if (p->kind == LAYER_MEASURE) var += 100.0f;
+        if (p->kind == LAYER_MEASURE || p->lenient) var += 100.0f;
         float weight = weightOf[i];
         float z      = reading[i];
 

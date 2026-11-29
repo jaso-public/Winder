@@ -40,7 +40,14 @@ int  uiWaitForCenter(void);
 // Let the operator review/edit the main settings.  1 = start, 0 = cancelled.
 int  uiEditConfig(WrapConfig *cfg);
 
-// Progress screens
+// Ask for one number: Left/Right = -/+ step (hold to repeat), Center = accept,
+// Left+Right = cancel.  Returns 1 with *value set, 0 if cancelled.
+int  uiAskNumber(const char *title, float *value, float step, float lo, float hi, int decimals);
+
+// Progress screens.  With a total set (Wrap Barrel), the pass line reads
+// "Lyr 3/30 pass 2/5"; 0 = no total.
+void uiSetTotalLayers(int total);
+void uiShowBarrel(float lengthIn, float diaIn);
 void uiShowLayer(int layer, const WrapModel *m, const LayerPlan *p);
 void uiShowCircuit(int layer, int circuit, int circuits);
 

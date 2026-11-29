@@ -172,6 +172,7 @@ typedef struct {
     int32_t expectDe[WRAP_MAX_CELLS];        // encoder counts expected while crossing each cell
     int32_t minDePerRev[2];                  // fewer counts per turn while dwelling = fiber problem
     int     fiberShift;                      // fiber problem below expect/2^fiberShift in a cell
+    int     lenient;                         // diameter still a guess: loose fiber check, trust readings
 } LayerPlan;
 
 // Summary of one modelUpdate(), for the display and the serial log.
@@ -190,6 +191,10 @@ const char *wrapCheckConfig(const WrapConfig *cfg);     // NULL if OK, else a sh
 
 int  modelInit(WrapModel *m, const WrapConfig *cfg);
 int  modelPlanLayer(const WrapModel *m, const WrapConfig *cfg, LayerPlan *plan);  // >0 = cells to wind
+
+// Wrap Barrel: one full-length layer, speeds from the current diameter estimate,
+// no targets.  firstLayer = the estimate is still the configured guess.
+int  modelPlanBarrelLayer(const WrapModel *m, const WrapConfig *cfg, LayerPlan *plan, int firstLayer);
 void modelUpdate(WrapModel *m, const WrapConfig *cfg, const LayerPlan *plan, ModelStats *stats);
 void modelClearSamples(WrapModel *m);
 

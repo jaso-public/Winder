@@ -534,6 +534,7 @@ int main_menu(char* date, char* time) {
     char* prompt = "Select:";
     char* selections[] = {
             "Wrap",
+            "Wrap Barrel",
             "Home Carriage",
             "Move Carriage",
             "Move Barrel",
@@ -579,6 +580,7 @@ int main_menu(char* date, char* time) {
             display_menu(prompt, selections, count, current, start);
 
             if(strcmp(selections[current], "Wrap") == 0) wrap();
+            if(strcmp(selections[current], "Wrap Barrel") == 0) wrapBarrel();
             if(strcmp(selections[current], "Home Carriage") == 0) homeCarriage();
 
             if(strcmp(selections[current], "Move Carriage") == 0) moveStepper(&carriageStepper);

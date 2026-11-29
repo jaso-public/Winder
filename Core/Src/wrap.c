@@ -18,6 +18,10 @@
  *     stopAll() / uiShowResult()
  *     unwindBarrel()            after a fault, if chosen: barrel back to where it started
  *
+ *   wrapBarrel()                plain version: no measuring, operator gives length + layers
+ *     askBarrelJob()            length (16" start, 0.25" steps), layers (30 start)
+ *     windBarrelLayers()        full-length layers; diameter estimate only sets speeds
+ *
  * Timing rules
  * ------------
  *  - While the carriage is moving (runPass) only integer bookkeeping is done:
@@ -428,17 +432,20 @@ static const char *checkSettings(void) {
     return 0;
 }
 
+static WrapStatus ensureHomed(void) {
+    if (carriageLocationKnown) return WRAP_OK;
+    lightsSet(LIGHT_WAITING);
+    uiMessage("Wrap", "Carriage not homed", "C = home now", "L+R = cancel");
+    if (!uiWaitForCenter()) return WRAP_ABORTED;
+    lightsSet(LIGHT_SETUP);
+    homeCarriage();
+    return carriageLocationKnown ? WRAP_OK : WRAP_NOT_HOMED;
+}
+
 static WrapStatus prepare(void) {
     lightsSet(LIGHT_SETUP);
-
-    if (!carriageLocationKnown) {
-        lightsSet(LIGHT_WAITING);
-        uiMessage("Wrap", "Carriage not homed", "C = home now", "L+R = cancel");
-        if (!uiWaitForCenter()) return WRAP_ABORTED;
-        lightsSet(LIGHT_SETUP);
-        homeCarriage();
-        if (!carriageLocationKnown) return WRAP_NOT_HOMED;
-    }
+    WrapStatus h = ensureHomed();
+    if (h) return h;
 
     if (!uiEditConfig(&cfg)) return WRAP_ABORTED;
 
@@ -512,6 +519,21 @@ static void unwindBarrel(void) {
 
 
 // ---------------------------------------------------------------------------
+// End of a run (both kinds): stop, report, offer to unwind
+// ---------------------------------------------------------------------------
+
+static WrapStatus finishRun(WrapStatus s, int layer) {
+    if (s != WRAP_COMPLETE) stopAll();
+    if (s == WRAP_LIMIT_SWITCH) carriageLocationKnown = 0;   // drives were cut: steps were lost
+
+    if (s == WRAP_ABORTED && layer == 0) return s;            // cancelled during setup: back to menu
+    int canUnwind = barrelStarted && s != WRAP_COMPLETE;
+    if (uiShowResult(s, layer, faultDetail, canUnwind)) unwindBarrel();
+    return s;
+}
+
+
+// ---------------------------------------------------------------------------
 // wrap()
 // ---------------------------------------------------------------------------
 
@@ -532,11 +554,132 @@ WrapStatus wrap(void) {
     WrapStatus s = prepare();
     if (s == WRAP_OK) s = windAllLayers(&layer);
 
-    if (s != WRAP_COMPLETE) stopAll();
-    if (s == WRAP_LIMIT_SWITCH) carriageLocationKnown = 0;   // drives were cut: steps were lost
+    return finishRun(s, layer);
+}
 
-    if (s == WRAP_ABORTED && layer == 0) return s;            // cancelled during setup: back to menu
-    int canUnwind = barrelStarted && s != WRAP_COMPLETE;
-    if (uiShowResult(s, layer, faultDetail, canUnwind)) unwindBarrel();
-    return s;
+
+// ---------------------------------------------------------------------------
+// wrapBarrel(): the plain version -- no measuring, no shoulders, no fill.
+// The operator gives the length and the number of layers; every layer runs the
+// full length from the right end.  The diameter estimate (from the encoder)
+// only keeps the carriage speed right as the part grows, and goes to serial.
+// ---------------------------------------------------------------------------
+
+static WrapStatus askBarrelJob(float *lengthIn, int *layers) {
+    float maxLen = CARRIAGE_MAX_TRAVEL_IN - cfg.rightEndIn;
+    if (maxLen > WRAP_MAX_LENGTH_IN) maxLen = WRAP_MAX_LENGTH_IN;
+    float len = 16.0f, n = 30.0f;
+    if (len > maxLen) len = maxLen;
+
+    if (!uiAskNumber("Wrap length, in", &len, 0.25f, 1.0f, maxLen, 2)) return WRAP_ABORTED;
+    if (!uiAskNumber("Number of layers", &n, 1.0f, 1.0f, 200.0f, 0))   return WRAP_ABORTED;
+    *lengthIn = len;
+    *layers   = (int)(n + 0.5f);
+    return WRAP_OK;
+}
+
+// Serial line per layer: estimated diameter along the part.
+static void logBarrelLayer(int layer, int total, const ModelStats *st) {
+    char avg[12], r[12], l[12], add[12];
+    float sum = 0.0f;
+    int   n = 0;
+    for (int i = 1; i < model.nCells - 1; i++) { sum += model.est[i]; n++; }   // ends carry hoop wraps
+    fmtFixed(avg, sizeof(avg), n ? sum / n : model.est[0], 3);
+    fmtFixed(r,   sizeof(r),   model.est[1], 3);
+    fmtFixed(l,   sizeof(l),   model.est[model.nCells - 2], 3);
+    fmtFixed(add, sizeof(add), st->layerAddIn, 4);
+    printf("[barrel] layer %d/%d done: est dia avg %s (right %s, left %s), growth/layer %s, cells measured %d\r\n",
+           layer, total, avg, r, l, add, st->measured);
+}
+
+static float averageDia(void) {
+    float sum = 0.0f;
+    for (int i = 0; i < model.nCells; i++) sum += model.est[i];
+    return sum / model.nCells;
+}
+
+static WrapStatus windBarrelLayers(const WrapConfig *bcfg, int layers, int *layerOut) {
+    const int32_t tieSteps = (int32_t)(cfg.tieRevs  * STEPS_PER_REVOLUTION);
+    const int32_t minDwell = (int32_t)(cfg.dwellRevs * STEPS_PER_REVOLUTION) + DWELL_SLACK;
+    WrapStatus s;
+
+    lightsSet(LIGHT_WINDING);
+    barrelStartPos  = getPosition(&barrelStepper);
+    barrelStarted   = 1;
+    lastBarrelSpeed = plan.barrelSpeed;
+    stepperStart(&barrelStepper, plan.barrelSpeed, CW);
+    Mark at = markNow();                                 // anchor wraps count as the first dwell
+
+    for (int layer = 1; layer <= layers; layer++) {
+        *layerOut = layer;
+        if (layer > 1) {
+            if (modelPlanBarrelLayer(&model, bcfg, &plan, 0) == PLAN_IMPOSSIBLE) {
+                snprintf(faultDetail, sizeof(faultDetail), "Tow too wide/passes");
+                return WRAP_CONFIG_ERROR;
+            }
+            changeSpeed(&barrelStepper, plan.barrelSpeed);
+            lastBarrelSpeed = plan.barrelSpeed;
+        }
+        uiShowCircuit(layer, 0, plan.circuits);
+        uiShowBarrel(bcfg->maxLengthIn, averageDia());
+        if ((s = windLayer(layer, &at, layer == 1 ? tieSteps : minDwell))) return s;
+
+        ModelStats st;
+        modelUpdate(&model, bcfg, &plan, &st);
+        logBarrelLayer(layer, layers, &st);
+    }
+
+    uiMessage("Tying off", NULL, NULL, NULL);
+    if ((s = waitForBarrel(stepsAdd(at.barrel, tieSteps)))) return s;
+    stop(&barrelStepper);
+    waitUntilStopped(&barrelStepper);
+    return WRAP_COMPLETE;
+}
+
+WrapStatus wrapBarrel(void) {
+    if (!cfgLoaded) {
+        wrapDefaultConfig(&cfg);
+        cfgLoaded = 1;
+    }
+    faultDetail[0]   = 0;
+    wrapLimitTripped = 0;
+    barrelStarted    = 0;
+    stop(&barrelStepper);
+    waitUntilStopped(&barrelStepper);
+
+    int        layer = 0, layers = 0;
+    float      lengthIn = 0.0f;
+    WrapConfig bcfg = cfg;
+    WrapStatus s;
+
+    lightsSet(LIGHT_SETUP);
+    s = ensureHomed();
+    if (!s) s = askBarrelJob(&lengthIn, &layers);
+    if (!s) {
+        bcfg.maxLengthIn = lengthIn;
+        const char *problem = wrapCheckConfig(&bcfg);
+        if (problem || !modelInit(&model, &bcfg)) {
+            snprintf(faultDetail, sizeof(faultDetail), "%s", problem ? problem : "Bad length");
+            s = WRAP_CONFIG_ERROR;
+        } else if (modelPlanBarrelLayer(&model, &bcfg, &plan, 1) == PLAN_IMPOSSIBLE) {
+            snprintf(faultDetail, sizeof(faultDetail), "Tow too wide");
+            s = WRAP_CONFIG_ERROR;
+        }
+    }
+    if (!s) {
+        uiSetTotalLayers(layers);
+        printf("[barrel] length %ld/100 in, %d layers, start dia guess %ld/1000 in\r\n",
+               (long)(lengthIn * 100.0f + 0.5f), layers, (long)(bcfg.mandrelDiaIn * 1000.0f + 0.5f));
+        uiMessage("Wrap Barrel", "Moving to right end", "Stand clear", NULL);
+        s = moveCarriageTo(boundaryPos(0), PARK_SPEED);
+    }
+    if (!s) {
+        lightsSet(LIGHT_WAITING);
+        uiMessage("Attach fiber at the", "right end of barrel", "C = start winding", "L+R = cancel");
+        if (!uiWaitForCenter()) s = WRAP_ABORTED;
+    }
+    if (!s) s = windBarrelLayers(&bcfg, layers, &layer);
+
+    uiSetTotalLayers(0);
+    return finishRun(s, layer);
 }

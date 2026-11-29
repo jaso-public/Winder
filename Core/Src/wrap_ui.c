@@ -211,10 +211,70 @@ int uiEditConfig(WrapConfig *cfg) {
 // Progress and result screens
 // ---------------------------------------------------------------------------
 
+static int totalLayers;
+void uiSetTotalLayers(int total) { totalLayers = total; }
+
 void uiShowCircuit(int layer, int circuit, int circuits) {
     char line[48];
-    snprintf(line, sizeof(line), "Layer %d  pass %d/%d", layer, circuit + 1, circuits);
+    if (totalLayers > 0)
+        snprintf(line, sizeof(line), "Lyr %d/%d pass %d/%d", layer, totalLayers, circuit + 1, circuits);
+    else
+        snprintf(line, sizeof(line), "Layer %d  pass %d/%d", layer, circuit + 1, circuits);
     uiLine(0, line);
+}
+
+void uiShowBarrel(float lengthIn, float diaIn) {
+    char line[48], v[12];
+    fmtFixed(v, sizeof(v), lengthIn, 2);
+    snprintf(line, sizeof(line), "Barrel %s in", v);
+    uiLine(1, line);
+    fmtFixed(v, sizeof(v), diaIn, 3);
+    snprintf(line, sizeof(line), "Est dia %s", v);
+    uiLine(2, line);
+    uiLine(3, "L+R = stop");
+}
+
+int uiAskNumber(const char *title, float *value, float step, float lo, float hi, int decimals) {
+    float    v = *value;
+    uint32_t repeatAt = 0;
+    int      redraw = 1;
+    char     num[12], line[48];
+
+    updateButtonState(&bs);
+    (void)newPress(&bs.center); (void)newPress(&bs.left); (void)newPress(&bs.right);
+    uiMessage(title, NULL, "L/R = -/+  C = OK", "L+R = cancel");
+
+    while (1) {
+        if (redraw) {
+            fmtFixed(num, sizeof(num), v, decimals);
+            snprintf(line, sizeof(line), "      %s", num);
+            uiLine(1, line);
+            redraw = 0;
+        }
+        updateButtonState(&bs);
+        lightsService();
+        if (isLeft() && isRight()) {                     // cancel
+            while (isLeft() || isRight()) {}
+            return 0;
+        }
+        if (newPress(&bs.center)) { *value = v; return 1; }
+
+        // one step per press, then auto-repeat while held
+        uint32_t now = HAL_GetTick();
+        int dir = 0;
+        if (newPress(&bs.right))      { dir = +1; repeatAt = now + 400; }
+        else if (newPress(&bs.left))  { dir = -1; repeatAt = now + 400; }
+        else if ((isRight() != isLeft()) && (int32_t)(now - repeatAt) >= 0) {
+            dir = isRight() ? +1 : -1;
+            repeatAt = now + 80;
+        }
+        if (dir) {
+            v += dir * step;
+            if (v < lo) v = lo;
+            if (v > hi) v = hi;
+            redraw = 1;
+        }
+    }
 }
 
 void uiShowLayer(int layer, const WrapModel *m, const LayerPlan *p) {

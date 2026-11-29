@@ -26,7 +26,8 @@ typedef enum {
     WRAP_CONFIG_ERROR,   // settings are impossible
 } WrapStatus;
 
-WrapStatus wrap(void);
+WrapStatus wrap(void);          // measure the shoulders, fill the valley to a cone
+WrapStatus wrapBarrel(void);    // plain: operator gives length + layers, all full length
 
 // Set by the limit-switch interrupt (HAL_GPIO_EXTI_Callback in main.c).
 extern volatile uint8_t wrapLimitTripped;
