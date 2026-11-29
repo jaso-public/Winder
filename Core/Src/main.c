@@ -285,6 +285,7 @@ int main(void)
 	lcd_init(&hi2c1);
 	lcd_clear();
 	lcd_write_string("*** Jaso Winder ***");
+	lcd_write_string("* Barrel  Jewelry *");
 	lcd_set_cursor(0, 1);
 	lcd_write_string(date);
 	lcd_write_string(" ");
