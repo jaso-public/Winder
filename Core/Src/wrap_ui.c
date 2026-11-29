@@ -94,16 +94,59 @@ void uiMessage(const char *l0, const char *l1, const char *l2, const char *l3) {
     printf("[wrap] %s | %s | %s | %s\r\n", l0 ? l0 : "", l1 ? l1 : "", l2 ? l2 : "", l3 ? l3 : "");
 }
 
+// ---------------------------------------------------------------------------
+// Debounced button helpers. Everything here uses bs.*.pressed (debounced),
+// never the raw isLeft()/isRight() pins.
+// ---------------------------------------------------------------------------
+
+static void forgetPresses(void) {
+    (void)newPress(&bs.left);  (void)newPress(&bs.right); (void)newPress(&bs.center);
+    (void)newPress(&bs.top);   (void)newPress(&bs.bottom);
+}
+
+// Wait until every button is (debounced) released, then drop pending
+// presses, so a press from the previous screen can't leak into this one.
+static void waitAllReleased(void) {
+    do {
+        updateButtonState(&bs);
+        lightsService();
+    } while (bs.left.pressed || bs.right.pressed || bs.center.pressed ||
+             bs.top.pressed  || bs.bottom.pressed);
+    forgetPresses();
+}
+
+static int cancelHeld(void) {
+    if (bs.left.pressed && bs.right.pressed) {
+        waitAllReleased();
+        return 1;
+    }
+    return 0;
+}
+
+// Left/Right stepping: one step per press; after 400 ms held, repeat every
+// 80 ms. Repeat continues only while the same button stays held.
+typedef struct { int dir; uint32_t at; } Repeat;
+
+static int leftRightStep(Repeat *r) {
+    uint32_t now = HAL_GetTick();
+    int pr = newPress(&bs.right), pl = newPress(&bs.left);
+    if (pr && !pl) { r->dir = +1; r->at = now + 400; return +1; }
+    if (pl && !pr) { r->dir = -1; r->at = now + 400; return -1; }
+
+    Button *held = r->dir > 0 ? &bs.right : &bs.left;
+    Button *other = r->dir > 0 ? &bs.left : &bs.right;
+    if (r->dir == 0 || !held->pressed || other->pressed) { r->dir = 0; return 0; }
+    if ((int32_t)(now - r->at) < 0) return 0;
+    r->at = now + 80;
+    return r->dir;
+}
+
 int uiWaitForCenter(void) {
-    updateButtonState(&bs);
-    (void)newPress(&bs.center);                 // ignore a press made before we got here
+    waitAllReleased();                          // ignore a press made before we got here
     while (1) {
         updateButtonState(&bs);
         lightsService();
-        if (isLeft() && isRight()) {
-            while (isLeft() || isRight()) lightsService();
-            return 0;
-        }
+        if (cancelHeld()) return 0;
         if (newPress(&bs.center)) return 1;
     }
 }
@@ -165,21 +208,16 @@ int uiEditConfig(WrapConfig *cfg) {
     };
     const int count = sizeof(items) / sizeof(items[0]);
     int current = 0, top = 0;
-    uint32_t repeatAt = 0;
+    Repeat rep = { 0, 0 };
 
-    updateButtonState(&bs);
-    (void)newPress(&bs.top); (void)newPress(&bs.bottom); (void)newPress(&bs.center);
-    (void)newPress(&bs.left); (void)newPress(&bs.right);
+    waitAllReleased();
     editorDraw(items, count, current, top);
 
     while (1) {
         updateButtonState(&bs);
         lightsService();
 
-        if (isLeft() && isRight()) {             // cancel
-            while (isLeft() || isRight()) {}
-            return 0;
-        }
+        if (cancelHeld()) return 0;
         if (newPress(&bs.center)) {
             *cfg = w;
             return 1;
@@ -191,15 +229,7 @@ int uiEditConfig(WrapConfig *cfg) {
         if (current < top)      top = current;
         if (current > top + 2)  top = current - 2;
 
-        // Left/Right: one step per press, then auto-repeat while held.
-        uint32_t now = HAL_GetTick();
-        int dir = 0;
-        if (newPress(&bs.right))      { dir = +1; repeatAt = now + 400; }
-        else if (newPress(&bs.left))  { dir = -1; repeatAt = now + 400; }
-        else if ((isRight() != isLeft()) && (int32_t)(now - repeatAt) >= 0) {
-            dir = isRight() ? +1 : -1;
-            repeatAt = now + 80;
-        }
+        int dir = leftRightStep(&rep);
         if (dir) { itemAdjust(&items[current], dir); moved = 1; }
 
         if (moved) editorDraw(items, count, current, top);
@@ -236,12 +266,11 @@ void uiShowBarrel(float lengthIn, float diaIn) {
 
 int uiAskNumber(const char *title, float *value, float step, float lo, float hi, int decimals) {
     float    v = *value;
-    uint32_t repeatAt = 0;
+    Repeat   rep = { 0, 0 };
     int      redraw = 1;
     char     num[12], line[48];
 
-    updateButtonState(&bs);
-    (void)newPress(&bs.center); (void)newPress(&bs.left); (void)newPress(&bs.right);
+    waitAllReleased();                  // the C that accepted the last screen
     uiMessage(title, NULL, "L/R = -/+  C = OK", "L+R = cancel");
 
     while (1) {
@@ -253,21 +282,10 @@ int uiAskNumber(const char *title, float *value, float step, float lo, float hi,
         }
         updateButtonState(&bs);
         lightsService();
-        if (isLeft() && isRight()) {                     // cancel
-            while (isLeft() || isRight()) {}
-            return 0;
-        }
+        if (cancelHeld()) return 0;
         if (newPress(&bs.center)) { *value = v; return 1; }
 
-        // one step per press, then auto-repeat while held
-        uint32_t now = HAL_GetTick();
-        int dir = 0;
-        if (newPress(&bs.right))      { dir = +1; repeatAt = now + 400; }
-        else if (newPress(&bs.left))  { dir = -1; repeatAt = now + 400; }
-        else if ((isRight() != isLeft()) && (int32_t)(now - repeatAt) >= 0) {
-            dir = isRight() ? +1 : -1;
-            repeatAt = now + 80;
-        }
+        int dir = leftRightStep(&rep);
         if (dir) {
             v += dir * step;
             if (v < lo) v = lo;
@@ -310,9 +328,7 @@ void uiShowLayer(int layer, const WrapModel *m, const LayerPlan *p) {
 
 // Wait for C (returns 0) or Right (returns 1).
 static int waitForCenterOrRight(void) {
-    updateButtonState(&bs);
-    (void)newPress(&bs.center);
-    (void)newPress(&bs.right);
+    waitAllReleased();          // e.g. the L+R that stopped the wrap
     while (1) {
         updateButtonState(&bs);
         lightsService();

@@ -24,18 +24,21 @@
 // if an event will happen with 100 microseconds then just wait to fire the event.
 #define TOO_CLOSE_TO_EVENT 3600
 
-// button debounce is 50ms or 180000 clock cycles
-#define DEBOUNCE_MS 20      // ignore button changes within 20 ms of the last one
+// A button change is accepted only after the new level has been seen
+// continuously (at least two polls) for DEBOUNCE_MS.
+#define DEBOUNCE_MS 30
 
 #define RED    1
 #define YELLOW 2
 #define GREEN  3
 
 typedef struct {
-    uint32_t time;          // HAL_GetTick() of the last accepted change
-    int count;
-    int last;
-    uint8_t  pressed;
+    uint32_t time;          // HAL_GetTick() when the raw level first differed
+    int count;              // accepted presses
+    int last;               // count already reported by newPress()
+    uint8_t  pressed;       // debounced state
+    uint8_t  changing;      // raw level differs from 'pressed' since 'time'
+
 } Button;
 
 typedef struct {

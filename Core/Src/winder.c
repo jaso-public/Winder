@@ -65,30 +65,34 @@ int isCenter() {
 	return HAL_GPIO_ReadPin(ButtonCenter_GPIO_Port, ButtonCenter_Pin) == 0;
 }
 
+// Debounce one button. The raw level has to differ from the debounced state
+// on every poll for DEBOUNCE_MS before the change is accepted, so contact
+// bounce and noise spikes are ignored. Returns 1 when the state changes.
 uint8_t checkButton(Button *b, uint8_t status, uint32_t now) {
-    if( (uint32_t)(now - b->time) < DEBOUNCE_MS) return 0;
-
-    if(b->pressed) {
-        if(!status) {
-            b->time = now;
-            b->pressed = 0;
-            return 1;
-        }
-    } else {
-        if(status) {
-            b->time = now;
-            b->pressed = 1;
-            b->count++;
-            printf("in count %d\r\n", b->count);
-            return 1;
-        }
+    status = status ? 1 : 0;
+    if(status == b->pressed) {          // agrees with the debounced state
+        b->changing = 0;
+        return 0;
     }
+    if(!b->changing) {                  // first sight of a new level
+        b->changing = 1;
+        b->time = now;
+        return 0;
+    }
+    if((uint32_t)(now - b->time) < DEBOUNCE_MS) return 0;
 
-    return 0;
+    b->changing = 0;
+    b->pressed = status;
+    if(status) {
+        b->count++;
+        printf("in count %d\r\n", b->count);
+    }
+    return 1;
 }
 
 void initializeButton(Button *b) {
     b->pressed = 0;
+    b->changing = 0;
     b->count = 0;
     b->last = 0;
     b->time = 0;
