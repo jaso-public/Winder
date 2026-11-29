@@ -204,8 +204,10 @@ void computeNextStepperEvent(Stepper *s) {
         int32_t stepsRemaining = s->desiredPosition - s->currentPosition;
         if(stepsRemaining < 0) stepsRemaining = -stepsRemaining;
 
-        if(s->stopping) stepsRemaining = stepsToStop;
-        if (stepsRemaining < stepsToStop) {
+        // Brake when asked to stop (stop()), or when it's time to brake to
+        // land on the target.  Once braking, keep desiredSpeed at 0 even if
+        // changeSpeed() is called, so it can't speed up again.
+        if (s->stopping || stepsRemaining < stepsToStop) {
             s->desiredSpeed = 0.0f;
             s->stopping = 1;
         }
